@@ -70,6 +70,9 @@ class LlamaRMSNorm(nn.Module):
         input_dtype = hidden_states.dtype
         hidden_states = hidden_states.to(torch.float32)
         variance = hidden_states.pow(2).mean(-1, keepdim=True)
+        """
+            \text{RMS}(x) = \sqrt{\frac{1}{d}\sum_{i=1}^{d} x_i^2 + \epsilon}
+        """
         hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)
         return self.weight * hidden_states.to(input_dtype)
 
@@ -121,6 +124,7 @@ class LlamaRotaryEmbedding(nn.Module):
         self.config = config
         self.rope_init_fn = ROPE_INIT_FUNCTIONS[self.rope_type]
 
+        # 初始化每一个维度上的旋转角速度
         inv_freq, self.attention_scaling = self.rope_init_fn(self.config, device, **self.rope_kwargs)
         self.register_buffer("inv_freq", inv_freq, persistent=False)
         self.original_inv_freq = self.inv_freq
@@ -149,13 +153,25 @@ class LlamaRotaryEmbedding(nn.Module):
             self._dynamic_frequency_update(position_ids, device=x.device)
 
         # Core RoPE block
+        # 扩充旋转加速度的维度
+        # 得到的其实就是 每个维度应该旋转的 \theta 角度
         inv_freq_expanded = self.inv_freq[None, :, None].float().expand(position_ids.shape[0], -1, 1)
+
+        # 扩充位置编码矩阵
+        # 得到的就是 [0, 1, 2, 3, ..., m] 这样的位置下标
         position_ids_expanded = position_ids[:, None, :].float()
+
         # Force float32 (see https://github.com/huggingface/transformers/pull/29285)
         device_type = x.device.type
         device_type = device_type if isinstance(device_type, str) and device_type != "mps" else "cpu"
         with torch.autocast(device_type=device_type, enabled=False):
+            # 进行矩阵乘法
+            # 其实就是得到每一个 position 上的每一个维度需要旋转的角度的矩阵
+            # 因为 RoPE 规定，第 m 个位置的 第 i 个维度需要旋转的角度就是 m * \theta_i
             freqs = (inv_freq_expanded.float() @ position_ids_expanded.float()).transpose(1, 2)
+
+            # 进行concat是为了后续计算方便
+            # 每两个两个相邻向量进行计算
             emb = torch.cat((freqs, freqs), dim=-1)
             cos = emb.cos()
             sin = emb.sin()
@@ -219,8 +235,14 @@ def apply_rotary_pos_emb(q, k, cos, sin, position_ids=None, unsqueeze_dim=1):
     Returns:
         `tuple(torch.Tensor)` comprising of the query and key tensors rotated using the Rotary Position Embedding.
     """
+
+    # 对计算注意力机制中的 Q, K 矩阵运用 RoPE
     cos = cos.unsqueeze(unsqueeze_dim)
     sin = sin.unsqueeze(unsqueeze_dim)
+    
+    # 这里的实现和 RoPE 论文实现的有区别
+    # 在论文里，是将 (0, 1), (2, 3), ... 相邻的为一个 pair 进行旋转操作
+    # 但是为了在实现中，是将 (0, d / 2), (1, d / 2 + 1), ... 为一个 pair 进行旋转操作
     q_embed = (q * cos) + (rotate_half(q) * sin)
     k_embed = (k * cos) + (rotate_half(k) * sin)
     return q_embed, k_embed
@@ -670,6 +692,9 @@ class LlamaDecoderLayer(nn.Module):
         """
         residual = hidden_states
 
+        # 这里采取的是 PreNorm 的方式
+        # 就是先进行 RMSNorm
+        # 在进行 Attention 操作，最后进行残差连接 
         hidden_states = self.input_layernorm(hidden_states)
 
         # Self Attention
@@ -686,6 +711,8 @@ class LlamaDecoderLayer(nn.Module):
         )
         hidden_states = residual + hidden_states
 
+        # 下面就是 Feed Forward Network 模块
+        # 同样也是 PreNorm 的方式
         # Fully Connected
         residual = hidden_states
         hidden_states = self.post_attention_layernorm(hidden_states)

@@ -47,6 +47,9 @@ def _compute_default_rope_parameters(
         Tuple of (`torch.Tensor`, `float`), containing the inverse frequencies for the RoPE embeddings and the
         post-processing scaling factor applied to the computed cos/sin (unused in this type of RoPE).
     """
+    
+    # 这个函数是默认的rope实现
+    # 返回的 inv_freq 就是每个维度对应的旋转角速度
     if config is not None and len(rope_kwargs) > 0:
         raise ValueError(
             "Unexpected arguments: `**rope_kwargs` and `config` are mutually exclusive in "
