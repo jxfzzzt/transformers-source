@@ -108,6 +108,8 @@ def _compute_linear_scaling_rope_parameters(
     # Then applies linear scaling to the frequencies.
     # NOTE: originally, scaling was applied to the position_ids. However, we get `embs = inv_freq @ position_ids`, so
     # applying scaling to the inverse frequencies is equivalent.
+    
+    # 除以一个 factor, 其实就是位置线性插值
     inv_freq /= factor
     return inv_freq, attention_factor
 
@@ -155,10 +157,18 @@ def _compute_dynamic_ntk_parameters(
     attention_factor = 1.0  # Unused in this type of RoPE
 
     # seq_len: default to max_position_embeddings, e.g. at init time
+
+    # 其实就是在取 Max 操作
+    # seq_len = max(seq_len, max_position_embeddings)
     seq_len = seq_len if seq_len is not None and seq_len > max_position_embeddings else max_position_embeddings
 
     # Compute the inverse frequencies
+
+    # \alpha_{dynamic}(l) = factor * (seq_len / max_position_embeddings) - (factor - 1)
+    # base_{dynamic}(l) = base * \alpha_{dynamic}(l) ** (dim / (dim - 2))
     base = base * ((factor * seq_len / max_position_embeddings) - (factor - 1)) ** (dim / (dim - 2))
+    
+    # 然后再用 Dynamic NTK 得到的 base 去计算旋转角度
     inv_freq = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.int64).float().to(device) / dim))
     return inv_freq, attention_factor
 
